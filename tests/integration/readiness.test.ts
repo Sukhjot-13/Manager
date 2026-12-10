@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
-import { POST as login } from "@/app/api/auth/login/route";
+import { POST as requestOtp } from "@/app/api/auth/otp/route";
+import { POST as verifyOtp } from "@/app/api/auth/verify-otp/route";
 import { GET as ping } from "@/app/api/ping/route";
 import {
   checkReadiness,
@@ -9,6 +10,8 @@ import {
 } from "@/lib/readiness";
 import { startTestDatabase, stopTestDatabase, TEST_ENV } from "../helpers/mongo";
 import { resetEnvCache } from "@/lib/env";
+import { setBrevoTestSender } from "@/lib/brevo";
+import { clearOtpThrottleCache } from "@/lib/authService";
 
 const ORIGIN = "http://localhost:3000";
 const REQUIRED = [
@@ -17,14 +20,15 @@ const REQUIRED = [
   "ENV_MASTER_KEY",
   "VISITOR_PEPPER",
   "ADMIN_EMAIL",
-  "ADMIN_PASSWORD",
+  "BREVO_API_KEY",
+  "BREVO_SENDER_EMAIL",
 ];
 
-function loginRequest(): NextRequest {
-  return new NextRequest(`${ORIGIN}/api/auth/login`, {
+function otpReq(): NextRequest {
+  return new NextRequest(`${ORIGIN}/api/auth/otp`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@example.com", password: "whatever" }),
+    body: JSON.stringify({ email: "owner@example.com" }),
   });
 }
 
@@ -39,17 +43,25 @@ describe("unconfigured deployment", () => {
 
   afterEach(() => {
     for (const name of REQUIRED) {
-      process.env[name] = TEST_ENV[name];
+      if (TEST_ENV[name] !== undefined) {
+        process.env[name] = TEST_ENV[name];
+      }
     }
+    delete process.env.EMAIL_FROM;
     process.env.MONGODB_URI = TEST_ENV.MONGODB_URI ?? "";
     resetEnvCache();
   });
 
-  it("lists exactly the variables that are missing", () => {
+  it("lists exactly the variables that are missing (and accepts EMAIL_FROM fallback)", () => {
     const original = process.env.ENV_MASTER_KEY;
     delete process.env.ENV_MASTER_KEY;
     expect(missingEnvVars()).toEqual(["ENV_MASTER_KEY"]);
     process.env.ENV_MASTER_KEY = original;
+
+    delete process.env.BREVO_SENDER_EMAIL;
+    expect(missingEnvVars()).toEqual(["BREVO_SENDER_EMAIL"]);
+    process.env.EMAIL_FROM = "fallback@example.com";
+    expect(missingEnvVars()).toEqual([]);
   });
 
   it("reports env_missing without trying to reach the database", async () => {
@@ -63,10 +75,10 @@ describe("unconfigured deployment", () => {
     process.env.MONGODB_URI = original;
   });
 
-  it("answers login with an actionable 503 instead of a bare 500", async () => {
+  it("answers OTP login with an actionable 503 instead of a bare 500", async () => {
     const original = process.env.MONGODB_URI;
     delete process.env.MONGODB_URI;
-    const response = await login(loginRequest());
+    const response = await requestOtp(otpReq());
     expect(response.status).toBe(503);
     const body = (await response.json()) as {
       error: string;
@@ -83,7 +95,13 @@ describe("unconfigured deployment", () => {
   it("never sets a session cookie while unconfigured", async () => {
     const original = process.env.AUTH_SECRET;
     delete process.env.AUTH_SECRET;
-    const response = await login(loginRequest());
+    const response = await verifyOtp(
+      new NextRequest(`${ORIGIN}/api/auth/verify-otp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "owner@example.com", otp: "123456" }),
+      }),
+    );
     expect(response.status).toBe(503);
     expect(response.headers.get("set-cookie")).toBeNull();
     process.env.AUTH_SECRET = original;
@@ -116,6 +134,7 @@ describe("configured deployment", () => {
   });
 
   afterAll(async () => {
+    setBrevoTestSender(null);
     await stopTestDatabase();
   });
 
@@ -131,17 +150,29 @@ describe("configured deployment", () => {
     expect(setupHint(report)).toBe("");
   });
 
-  it("lets a configured owner sign in normally", async () => {
-    const response = await login(
-      new NextRequest(`${ORIGIN}/api/auth/login`, {
+  it("lets a configured owner sign in via Brevo OTP without any password", async () => {
+    clearOtpThrottleCache();
+    let capturedOtp = "";
+    setBrevoTestSender(async ({ otp }) => {
+      capturedOtp = otp;
+    });
+    const sendRes = await requestOtp(
+      new NextRequest(`${ORIGIN}/api/auth/otp`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          email: TEST_ENV.ADMIN_EMAIL,
-          password: TEST_ENV.ADMIN_PASSWORD,
-        }),
+        body: JSON.stringify({ email: TEST_ENV.ADMIN_EMAIL }),
       }),
     );
-    expect(response.status).toBe(200);
+    expect(sendRes.status).toBe(200);
+    expect(capturedOtp).toMatch(/^\d{6}$/);
+
+    const verifyRes = await verifyOtp(
+      new NextRequest(`${ORIGIN}/api/auth/verify-otp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: TEST_ENV.ADMIN_EMAIL, otp: capturedOtp }),
+      }),
+    );
+    expect(verifyRes.status).toBe(200);
   });
 });

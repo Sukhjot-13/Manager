@@ -18,17 +18,19 @@ import {
 } from "@/app/api/secrets/[id]/route";
 import { POST as revealPost } from "@/app/api/secrets/[id]/reveal/route";
 import { POST as exportPost } from "@/app/api/projects/[slug]/secrets/export/route";
+import { POST as stepUpOtpPost } from "@/app/api/auth/step-up-otp/route";
 import { GET as auditGet } from "@/app/api/projects/[slug]/secrets/audit/route";
 import { proxy } from "@/proxy";
 import { SecretAuditModel, SecretModel } from "@/lib/db/secrets";
 import { decrypt, encrypt, randomHex } from "@/lib/crypto";
 import { exportEnv, importEnvFile, rotateMasterKey } from "@/lib/secrets";
+import { setBrevoTestSender } from "@/lib/brevo";
+import { clearOtpThrottleCache } from "@/lib/authService";
 
 type Cookie = { name: string; value: string };
 
 const ORIGIN = "http://localhost:3000";
 const OWNER_EMAIL = "owner@example.com";
-const OWNER_PASSWORD = "correct-horse-battery-staple";
 const SLUG = "demo";
 const NEW_MASTER_KEY = "b".repeat(64);
 const PLAINTEXT = "sk-live-9f8a7b6c5d4e3f2a1b";
@@ -117,7 +119,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await clearDatabase();
-  await seedUser({ email: OWNER_EMAIL, role: "ADMIN", password: OWNER_PASSWORD });
+  await seedUser({ email: OWNER_EMAIL, role: "ADMIN" });
   ownerCookie = await authCookie({ email: OWNER_EMAIL, role: "ADMIN" });
   projectId = await seedProject();
 });
@@ -519,13 +521,31 @@ describe("secret reveal", () => {
 });
 
 describe("secret export", () => {
+  async function issueExportOtp(cookie: { name: string; value: string }): Promise<string> {
+    clearOtpThrottleCache();
+    let code = "";
+    setBrevoTestSender(async ({ otp }) => {
+      code = otp;
+    });
+    try {
+      const res = await stepUpOtpPost(
+        jsonRequest(`${ORIGIN}/api/auth/step-up-otp`, cookie, {}, "POST"),
+      );
+      expect(res.status).toBe(200);
+      return code;
+    } finally {
+      setBrevoTestSender(null);
+    }
+  }
+
   it("rejects a request without the EXPORT confirmation phrase", async () => {
     await seedSecret("dev", "STRIPE_KEY", PLAINTEXT);
+    const otp = await issueExportOtp(ownerCookie);
     const response = await exportPost(
       jsonRequest(
         `${secretsUrl()}/export`,
         ownerCookie,
-        { environment: "dev", confirm: "export", password: OWNER_PASSWORD },
+        { environment: "dev", confirm: "export", otp },
         "POST",
       ),
       slugContext(),
@@ -534,13 +554,14 @@ describe("secret export", () => {
     expect(await SecretAuditModel.countDocuments({ action: "export" })).toBe(0);
   });
 
-  it("rejects a wrong password without auditing", async () => {
+  it("rejects a wrong verification code without auditing", async () => {
     await seedSecret("dev", "STRIPE_KEY", PLAINTEXT);
+    await issueExportOtp(ownerCookie);
     const response = await exportPost(
       jsonRequest(
         `${secretsUrl()}/export`,
         ownerCookie,
-        { environment: "dev", confirm: "EXPORT", password: "wrong-password" },
+        { environment: "dev", confirm: "EXPORT", otp: "000000" },
         "POST",
       ),
       slugContext(),
@@ -561,7 +582,7 @@ describe("secret export", () => {
       jsonRequest(
         `${secretsUrl()}/export`,
         devCookie,
-        { environment: "dev", confirm: "EXPORT", password: OWNER_PASSWORD },
+        { environment: "dev", confirm: "EXPORT", otp: "123456" },
         "POST",
       ),
       slugContext(),
@@ -572,11 +593,12 @@ describe("secret export", () => {
   it("returns the .env text as a no-store attachment and audits the export", async () => {
     await seedSecret("dev", "STRIPE_KEY", PLAINTEXT);
     await seedSecret("dev", "PLAIN", "simple value");
+    const otp = await issueExportOtp(ownerCookie);
     const response = await exportPost(
       jsonRequest(
         `${secretsUrl()}/export`,
         ownerCookie,
-        { environment: "dev", confirm: "EXPORT", password: OWNER_PASSWORD },
+        { environment: "dev", confirm: "EXPORT", otp },
         "POST",
       ),
       slugContext(),
@@ -599,11 +621,12 @@ describe("secret export", () => {
   });
 
   it("returns 404 when the environment holds no secrets", async () => {
+    const otp = await issueExportOtp(ownerCookie);
     const response = await exportPost(
       jsonRequest(
         `${secretsUrl()}/export`,
         ownerCookie,
-        { environment: "prod", confirm: "EXPORT", password: OWNER_PASSWORD },
+        { environment: "prod", confirm: "EXPORT", otp },
         "POST",
       ),
       slugContext(),

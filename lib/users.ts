@@ -79,7 +79,7 @@ export function serializeUser(user: Record<string, unknown> & { _id: unknown }):
 export type CreateUserInput = {
   email: string;
   name?: string;
-  password: string;
+  password?: string;
   role: RoleKey;
   overrides?: Record<string, "allow" | "deny">;
   permissionManagement?: PermissionManagementScope;
@@ -92,10 +92,14 @@ export async function createUser(input: CreateUserInput): Promise<UserSummary> {
   if (existing !== null) {
     throw new Error("email already exists");
   }
+  const passwordHash =
+    input.password !== undefined && input.password !== ""
+      ? await bcrypt.hash(input.password, 12)
+      : "";
   const created = await UserModel.create({
     email,
     name: input.name ?? "",
-    passwordHash: await bcrypt.hash(input.password, 12),
+    passwordHash,
     role: input.role,
     accessLevel: ROLES[input.role],
     ...(input.overrides === undefined || Object.keys(input.overrides).length === 0

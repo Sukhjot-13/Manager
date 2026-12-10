@@ -17,6 +17,7 @@ export const SYSTEM_PROTECTED_PERMISSIONS = [
 
 export type PermissionKey =
   | "dashboard.view"
+  | "databases.ping"
   | "projects.view"
   | "projects.create"
   | "projects.edit"
@@ -53,6 +54,13 @@ export const PERMISSION_META: Record<PermissionKey, PermissionMeta> = {
     delegable: true,
     systemProtected: false,
     minimumRoleRank: ROLES.USER,
+  },
+  "databases.ping": {
+    description: "Send keep-alive pings to stored project databases",
+    category: "dashboard",
+    delegable: true,
+    systemProtected: false,
+    minimumRoleRank: ROLES.DEVELOPER,
   },
   "projects.view": {
     description: "View projects and their details",

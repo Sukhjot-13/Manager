@@ -413,12 +413,12 @@ describe("users API", () => {
     expect((await listUsers(requestWithCookie(`${ORIGIN}/api/users`))).status).toBe(401);
   });
 
-  it("creates a user and records an audit event", async () => {
+  it("creates a passwordless user and records an audit event", async () => {
     const response = await createUserRoute(
       requestWithCookie(
         `${ORIGIN}/api/users`,
         ownerCookie,
-        json({ email: "dev@example.com", name: "Dev", password: "long-enough-pass", role: "DEVELOPER" }),
+        json({ email: "dev@example.com", name: "Dev", role: "DEVELOPER" }),
       ),
     );
     expect(response.status).toBe(201);
@@ -428,26 +428,26 @@ describe("users API", () => {
     expect(await AuditEventModel.countDocuments({ action: "user.created" })).toBe(1);
   });
 
-  it("rejects a weak password, bad role and duplicate email", async () => {
+  it("rejects an invalid email, bad role and duplicate email", async () => {
     expect(
       (
         await createUserRoute(
-          requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "a@b.com", password: "short", role: "USER" })),
+          requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "not-an-email", role: "USER" })),
         )
       ).status,
     ).toBe(400);
     expect(
       (
         await createUserRoute(
-          requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "a@b.com", password: "long-enough-pass", role: "WIZARD" })),
+          requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "a@b.com", role: "WIZARD" })),
         )
       ).status,
     ).toBe(400);
     await createUserRoute(
-      requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "dup@b.com", password: "long-enough-pass", role: "USER" })),
+      requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "dup@b.com", role: "USER" })),
     );
     const duplicate = await createUserRoute(
-      requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "dup@b.com", password: "long-enough-pass", role: "USER" })),
+      requestWithCookie(`${ORIGIN}/api/users`, ownerCookie, json({ email: "dup@b.com", role: "USER" })),
     );
     expect(duplicate.status).toBe(500);
   });
@@ -468,7 +468,7 @@ describe("users API", () => {
       requestWithCookie(
         `${ORIGIN}/api/users`,
         managerCookie,
-        json({ email: "sneaky@example.com", password: "long-enough-pass", role: "ADMIN" }),
+        json({ email: "sneaky@example.com", role: "ADMIN" }),
       ),
     );
     expect(makeAdmin.status).toBe(403);
@@ -480,7 +480,6 @@ describe("users API", () => {
         managerCookie,
         json({
           email: "sneaky2@example.com",
-          password: "long-enough-pass",
           role: "USER",
           permissionManagement: { enabled: true, minTargetRank: 100, allowedPermissions: ["projects.edit"] },
         }),

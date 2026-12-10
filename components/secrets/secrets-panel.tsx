@@ -141,7 +141,9 @@ export function SecretsPanel({
   const [exportOpen, setExportOpen] = useState(false);
   const [exportEnvironment, setExportEnvironment] = useState<EnvironmentName>("dev");
   const [exportConfirm, setExportConfirm] = useState("");
-  const [exportPassword, setExportPassword] = useState("");
+  const [exportOtp, setExportOtp] = useState("");
+  const [exportOtpSending, setExportOtpSending] = useState(false);
+  const [exportOtpSent, setExportOtpSent] = useState(false);
   const revealedRef = useRef<Record<string, RevealEntry>>({});
 
   const base = `/api/projects/${projectSlug}/secrets`;
@@ -393,9 +395,33 @@ export function SecretsPanel({
     }
   }
 
+  const requestExportOtp = useCallback(async (): Promise<void> => {
+    setExportOtpSending(true);
+    try {
+      const response = await fetch("/api/auth/step-up-otp", {
+        method: "POST",
+      });
+      if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
+        push(errorMessage(payload, "could not send verification code"), "error");
+        return;
+      }
+      setExportOtpSent(true);
+      push("verification code sent to your email", "success");
+    } catch {
+      push("could not send verification code", "error");
+    } finally {
+      setExportOtpSending(false);
+    }
+  }, [push]);
+
   const runExport = useCallback(async (): Promise<void> => {
     if (exportConfirm !== "EXPORT") {
       push("type EXPORT to confirm", "error");
+      return;
+    }
+    if (!/^\d{6}$/.test(exportOtp.trim())) {
+      push("enter the 6-digit verification code sent to your email", "error");
       return;
     }
     try {
@@ -405,7 +431,7 @@ export function SecretsPanel({
         body: JSON.stringify({
           environment: exportEnvironment,
           confirm: exportConfirm,
-          password: exportPassword,
+          otp: exportOtp.trim(),
         }),
       });
       if (!response.ok) {
@@ -425,7 +451,8 @@ export function SecretsPanel({
       URL.revokeObjectURL(href);
       setExportOpen(false);
       setExportConfirm("");
-      setExportPassword("");
+      setExportOtp("");
+      setExportOtpSent(false);
       push("export downloaded and audited", "success");
       await loadAudit();
     } catch {
@@ -435,7 +462,7 @@ export function SecretsPanel({
     base,
     exportConfirm,
     exportEnvironment,
-    exportPassword,
+    exportOtp,
     loadAudit,
     projectSlug,
     push,
@@ -911,7 +938,7 @@ export function SecretsPanel({
       <Dialog
         open={exportOpen}
         title="Export .env"
-        description="Mass-exfiltration brake: confirm the phrase and re-enter your password."
+        description="Mass-exfiltration brake: confirm the phrase and enter a 6-digit code sent to your email."
         onClose={() => setExportOpen(false)}
         footer={
           <>
@@ -948,14 +975,33 @@ export function SecretsPanel({
               placeholder="EXPORT"
             />
           </Field>
-          <Field label="Password" htmlFor="export-password">
-            <Input
-              id="export-password"
-              type="password"
-              autoComplete="current-password"
-              value={exportPassword}
-              onChange={(event) => setExportPassword(event.target.value)}
-            />
+          <Field label="Email verification code" htmlFor="export-otp">
+            <div className="flex gap-2">
+              <Input
+                id="export-otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                placeholder="6-digit code"
+                value={exportOtp}
+                onChange={(event) =>
+                  setExportOtp(event.target.value.replace(/\D/g, "").slice(0, 6))
+                }
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={exportOtpSending}
+                onClick={() => void requestExportOtp()}
+              >
+                {exportOtpSending
+                  ? "Sending…"
+                  : exportOtpSent
+                    ? "Resend code"
+                    : "Send code"}
+              </Button>
+            </div>
           </Field>
         </div>
       </Dialog>

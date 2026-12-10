@@ -77,6 +77,7 @@ export const APP_SETTING_KEYS = {
   analyticsEnabled: "ingest.analyticsEnabled",
   maxLogBatch: "ingest.maxLogBatch",
   maxEventBatch: "ingest.maxEventBatch",
+  lastDatabasePing: "databases.lastPing",
 } as const;
 
 export type AppSettingDoc = mongoose.InferSchemaType<typeof appSettingSchema> & {

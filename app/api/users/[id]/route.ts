@@ -21,7 +21,6 @@ const NO_STORE = { "Cache-Control": "no-store" };
 
 const patchSchema = z.object({
   name: z.string().max(80).optional(),
-  password: z.string().min(10).max(200).optional(),
   disabled: z.boolean().optional(),
   overrides: z.record(z.string(), z.enum(["allow", "deny"])).optional(),
   permissionManagement: z
@@ -124,7 +123,6 @@ export async function PATCH(
 
     const updated = await updateUser(id, {
       ...(data.name === undefined ? {} : { name: data.name }),
-      ...(data.password === undefined ? {} : { password: data.password }),
       ...(data.disabled === undefined ? {} : { disabled: data.disabled }),
       ...(data.overrides === undefined
         ? {}
@@ -153,7 +151,6 @@ export async function PATCH(
         disabled: data.disabled,
         overrides: data.overrides,
         permissionManagement: data.permissionManagement,
-        passwordChanged: data.password !== undefined,
       },
       ip: clientIp(request.headers),
     });

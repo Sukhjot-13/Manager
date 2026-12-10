@@ -12,14 +12,17 @@
 | Var | Purpose | Referenced in |
 |---|---|---|
 | `MONGODB_URI` | MongoDB Atlas connection string | `lib/db/connect.ts` (`connectToDatabase` — everything fails closed without it) |
-| `AUTH_SECRET` | Signs the session cookie (jose HS256, 7d). Rotating it invalidates every session instantly | `lib/env.ts` (`authSecret`) → `lib/session.ts` (`signSessionToken`, `verifySessionToken`) |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Owner credentials for v1 auth; the account is promoted to root admin on first sign-in | `lib/env.ts` (`adminCredentials`) → `lib/authService.ts` (`attemptLogin`, `verifyPassword`) |
+| `AUTH_SECRET` | Signs the session cookie (jose HS256, 15d default / 30d with "Remember this device"). Rotating it invalidates every session instantly | `lib/env.ts` (`authSecret`) → `lib/session.ts` (`signSessionToken`, `verifySessionToken`) |
+| `ADMIN_EMAIL` | Root owner email; auto-provisioned as root admin (rank 0) on first OTP sign-in — no admin password required | `lib/env.ts` (`adminEmail`) → `lib/authService.ts` (`requestOtpCode`) |
+| `BREVO_API_KEY` | Brevo transactional email API key for passwordless login codes and `.env` export step-up codes | `lib/env.ts` (`brevoConfig`) → `lib/brevo.ts` (`sendOtpEmail`) |
+| `BREVO_SENDER_EMAIL` (or `EMAIL_FROM`) | Verified Brevo sender address (`EMAIL_FROM` accepted as fallback) | `lib/env.ts` (`brevoConfig`), `lib/readiness.ts` |
+| `NEXT_PUBLIC_APP_URL` / `APP_URL` *(optional)* | Public base URL for instant sign-in magic links in OTP emails (falls back to incoming request origin) | `lib/env.ts` (`appUrl`) → `lib/authService.ts` |
 | `ENV_MASTER_KEY` | AES-256-GCM vault key, 64 hex chars. Never stored in the DB; rotation via Settings | `lib/crypto.ts` (`vaultKeyStatus` (status only; no value), `masterKeyBytes`, `encrypt`, `decrypt`, re-encrypt helpers) |
 | `VISITOR_PEPPER` | HMAC key for daily-rotating anonymous visitor ids | `lib/env.ts` (`visitorPepper`) → `lib/visitor.ts` (`visitorId`), `lib/analytics.ts` |
 | `GITHUB_TOKEN` *(optional)* | Higher rate limit for repo enrichment | `lib/github.ts` (`fetchRepoInfo`) |
 | `APP_TZ` *(optional)* | Display timezone for dashboards (default UTC) | `lib/env.ts` (`appTimezone`) → `app/(dash)/settings/page.tsx` |
 | `NODE_ENV` | Framework-managed; selects the dev-vs-production CSP in `lib/csp.ts` | `proxy.ts` |
-| `CREATE_USER_EMAIL` / `CREATE_USER_NAME` / `CREATE_USER_PASSWORD` / `CREATE_USER_ROLE` | Inputs for `scripts/create-user.ts` — never hardcoded in the file | `scripts/create-user.ts` |
+| `CREATE_USER_EMAIL` / `CREATE_USER_NAME` / `CREATE_USER_ROLE` | Inputs for `scripts/create-user.ts` (passwordless — users sign in via Brevo OTP) | `scripts/create-user.ts` |
 
 Additional helper/platform variables (not hosted app requirements):
 
@@ -32,6 +35,7 @@ Additional helper/platform variables (not hosted app requirements):
 | `MANAGER_PUBLIC_ORIGIN` | Public origin in generated consuming-app configuration | `scripts/provision-projects.ts` |
 | `MANAGER_ENDPOINT` | Provisioning fallback origin / benchmark target | `scripts/provision-projects.ts`, `scripts/bench-ingest.mjs` |
 | `MANAGER_LOG_KEY` / `MANAGER_APP_ID` | Benchmark synthetic server credential and context | `scripts/bench-ingest.mjs` |
+| `BREVO_API_URL` *(test-only, loopback-restricted)* | Optional loopback-only (`127.0.0.1` / `localhost` / `::1`) Brevo endpoint override used by E2E smoke tests to exercise the real OTP email path without external traffic | `lib/brevo.ts` (`resolveBrevoApiUrl`) |
 | `VERCEL` / `VERCEL_ENV` | Platform values; local helper refuses Vercel execution | `scripts/dev-local-db.mjs` |
 
 `.env*` is git-ignored (`.env.example` is the only tracked env file; no `.env` exists in git history).
@@ -60,11 +64,14 @@ the client and analytics keys are deliberately public, kind-scoped ingest creden
 | `proxy.ts` | Next 16 proxy (middleware). Mints a per-request CSP nonce; lets `/`, `/login`, `/api/ping`, `/api/auth/*`, `/t.js`, `/api/ingest/*`, `/api/sdk/*` through unauthenticated; answers `/api/auth/session` with the principal + server-derived capabilities; redirects unauthenticated pages to `/login` (307) and returns 401 JSON for APIs; applies a coarse permission guard per path | `proxy(request)`, `config.matcher` |
 | `lib/csp.ts` | Single source of truth for the CSP string | `generateNonce()`, `buildCsp(nonce, isDev)` |
 | `lib/permissions.ts` | Authorization core: role registry (ADMIN 0 / DEVELOPER 50 / USER 100), permission registry with `delegable`/`systemProtected`/`minimumRoleRank` metadata, resolution order, delegation rules | `ROLES`, `PERMISSION_META`, `PERMISSIONS`, `can`, `explain`, `getEffectivePermissions`, `isRootAdmin`, `rankForRole`, `isPermissionKey`, `isSystemProtected`, `isDelegable`, `canDelegate`, `canManagePermissions`, `managementScope`, `assertCanManageTarget`, `assertCanGrant`, `assertCanDelegate`, `AuthorizationError`, types `RoleKey`/`PermissionKey`/`Principal`/`PermissionManagementScope` |
-| `lib/env.ts` | Fail-closed env access with caching | `serverEnv()`, `resetEnvCache()`, `authSecret()`, `visitorPepper()`, `adminCredentials()`, `appTimezone()`, type `ServerEnv` |
+| `lib/env.ts` | Fail-closed env access with caching | `serverEnv()`, `resetEnvCache()`, `authSecret()`, `visitorPepper()`, `adminEmail()`, `brevoConfig()`, `appUrl()`, `appTimezone()`, type `ServerEnv` |
+| `lib/brevo.ts` | Brevo Transactional Email API client (HTML + instant sign-in magic link + plain-text fallback; supports login and export step-up OTPs; loopback-only `BREVO_API_URL` override for local E2E testing) | `sendOtpEmail`, `buildOtpEmailPayload`, `setBrevoTestSender`, types `SendOtpEmailInput`/`OtpEmailPurpose` |
+| `lib/otpInput.ts` | Browser-safe 6-box OTP input helpers (zero server imports) | `OTP_LENGTH`, `otpDigits`, `isOtpComplete`, `sanitizeBoxInput`, `setOtpBox`, `clearOtpBoxBefore` |
+| `lib/dbPing.ts` | One-click MongoDB keep-alive engine: discovers 1 or multiple MongoDB URIs per project from encrypted vault secrets, deduplicates live pings, runs `ping: 1` with bounded concurrency, redacts credentials, persists last run in `AppSettingModel`, audits | `isMongoUri`, `sanitizeMongoUri`, `redactMongoCredentials`, `listDiscoveredDatabases`, `pingMongoUri`, `pingAllDatabases`, `getLastDatabasePing`, types `DiscoveredDatabase`/`DatabasePingItemResult`/`DatabasePingReport`/`SinglePingResult` |
 | `lib/crypto.ts` | AES-256-GCM vault primitives + hashing helpers | `VaultConfigurationError` (safe missing/invalid-key feedback), `vaultKeyStatus` (status only; no value), `masterKeyBytes`, `encrypt`, `decrypt`, `maskValue`, `reencryptWithNewKey`, `decryptWithKey`, `sha256Hex`, `timingSafeEqualString`, `randomToken`, `randomHex`, type `EncryptedValue` |
 | `lib/session.ts` | jose token issuing/verification + cookie policy | `SESSION_COOKIE`, `SESSION_TTL_SECONDS`, `signSessionToken`, `verifySessionToken`, `sessionCookieOptions`, `clearedSessionCookieOptions`, `defaultLevelForRole`, type `SessionClaims` |
 | `lib/auth.ts` | Request→principal resolution and route guards | `getPrincipal`, `getPrincipalFromCookieStore`, `requirePrincipal`, `requirePrincipalFromCookieStore`, `authorize`, `authorizeUserManagement`, `assertPermission`, `capabilitiesFor`, `errorResponse`, `HttpError`, `unauthorized`, `forbidden`, `notFound` |
-| `lib/authService.ts` | Login policy: env owner + bcrypt users, lockout counters | `attemptLogin`, `verifyPassword`, `lockoutRemainingMs`, `clearFailures`, `MAX_LOGIN_ATTEMPTS`, `LOCKOUT_MS`, type `LoginOutcome` |
+| `lib/authService.ts` | Passwordless Brevo email OTP login & step-up verification: auto-provisions `ADMIN_EMAIL` as root admin, enforces 60s resend cooldown + 5-attempt lockout, rolls back state on Brevo failure, zero account enumeration | `requestOtpCode`, `verifyOtpLogin`, `verifyStepUpOtp`, `lockoutRemainingMs`, `clearFailures`, `clearOtpThrottleCache`, `MAX_LOGIN_ATTEMPTS`, `LOCKOUT_MS`, `OTP_EXPIRY_MS`, `OTP_RESEND_COOLDOWN_MS`, types `OtpRequestOutcome`/`OtpVerifyOutcome` |
 | `lib/users.ts` | User administration + audit log | `listUsers`, `getUserById`, `createUser`, `updateUser`, `serializeUser`, `countAdmins`, `recordAudit`, `listAuditEvents`, `principalFromUser`, `isProtectedPermission`, types `UserSummary`/`CreateUserInput`/`UpdateUserInput` |
 | `lib/validation.ts` | Shared Zod schemas + ingest limits; actionable name/slug/URL messages and trimmed required project names; private `normalizeOptionalProjectSlug(value)` treats blank project-form slugs as omitted without weakening explicit slug validation | `slugSchema`, `linkSchema`, `projectCreateSchema`, `projectUpdateSchema`, `logEntrySchema`, `logIngestSchema`, `eventEntrySchema`, `eventIngestSchema`, `secretUpsertSchema`, `secretImportSchema`, `secretUpdateSchema`, `apiKeyCreateSchema`, `logQuerySchema`, `analyticsQuerySchema`, `userCreateSchema`, `userUpdateSchema`, `settingsUpdateSchema`, `loginSchema`, `MAX_META_BYTES`, `MAX_BODY_BYTES`, `MAX_LOG_BATCH`, `MAX_EVENT_BATCH`, `MAX_TS_AGE_MS`, `MAX_TS_FUTURE_MS` |
 | `lib/db/connect.ts` | Cached mongoose connection (serverless-safe); enforces the 48-hour logs TTL on each new connection, including existing indexes | `connectToDatabase`, `mongooseInstance`, `isDatabaseConnected`, `disconnectFromDatabase` |
@@ -107,14 +114,18 @@ All authenticated responses send `Cache-Control: no-store`; public routes are ma
 | Route | Methods | Permission | Notes |
 |---|---|---|---|
 | `app/api/ping/route.ts` | `GET` | public | readiness probe: `{ ok, setup, database, databaseKind, missingEnv }`, `no-store` — never echoes a value; `vaultEncryption` reports ready/missing/invalid key format |
-| `app/api/auth/login/route.ts` | `POST` | public | readiness-gated (503 + missing names when unconfigured), env/bcrypt login, generic errors, 429 + `Retry-After` on lockout, sets the session cookie |
+| `app/api/auth/login/route.ts` | `POST` | public | returns `410 password_login_disabled` (replaced by Brevo OTP) |
+| `app/api/auth/otp/route.ts` | `POST` | public | readiness-gated, sends 6-digit Brevo OTP + magic link to `ADMIN_EMAIL` or active DB users with uniform response & 60s cooldown |
+| `app/api/auth/verify-otp/route.ts` | `POST` | public | readiness-gated, verifies 6-digit OTP (5-attempt lockout), sets 15d or 30d (`remember:true`) HttpOnly session cookie |
+| `app/api/auth/step-up-otp/route.ts` | `POST` | session | sends a 6-digit Brevo verification code to the signed-in user's email for `.env` export |
+| `app/api/databases/ping/route.ts` | `GET`/`POST` | `databases.ping` | `GET` lists discovered sanitized DB targets + persisted `lastRun`; `POST` pings all databases across all projects (or optional `projectSlug`) with one click |
 | `app/api/auth/logout/route.ts` | `POST` | public | clears the cookie (`Max-Age=0`) |
 | `app/api/auth/session` | — | session | answered inside `proxy.ts` (principal + capabilities) |
 | `app/api/projects/route.ts` | `GET`/`POST` | `projects.view` / `projects.create` | list with escaped search, create with unique slug (including empty/whitespace form slugs); authenticated validation failures expose field paths/reasons, malformed JSON gets `invalid_json`, slug conflicts get 409 |
 | `app/api/projects/[slug]/route.ts` | `GET`/`PATCH`/`DELETE` | `projects.view` / `.edit` / `.delete` | edit returns field-specific validation/JSON/409 conflict feedback; delete cascades keys, secrets, logs, events, rollups, audits |
 | `app/api/projects/[slug]/github/route.ts` | `POST` | `projects.edit` | refreshes repo metadata, audits |
 | `app/api/projects/[slug]/secrets/route.ts` | `GET`/`POST` | `secrets.view` / `secrets.edit` | masked list, upsert, `.env` import (`mode:"import"`); import content limited to 200 KB UTF-8 bytes; unusable encryption configuration returns 503 with safe guidance, all-failed saves return 500 and per-key errors |
-| `app/api/projects/[slug]/secrets/export/route.ts` | `POST` | `secrets.export` (root admin) | type-to-confirm + password re-entry, audits, `no-store` download |
+| `app/api/projects/[slug]/secrets/export/route.ts` | `POST` | `secrets.export` (root admin) | type-to-confirm (`EXPORT`) + Brevo step-up email OTP verification, audits, `no-store` download |
 | `app/api/projects/[slug]/secrets/audit/route.ts` | `GET` | `secrets.view` | recent reveal/copy/export/import rows |
 | `app/api/secrets/[id]/route.ts` | `PATCH`/`DELETE` | `secrets.edit` | audits |
 | `app/api/secrets/[id]/reveal/route.ts` | `POST` | `secrets.reveal` | single decrypt + audit row, `no-store` |
@@ -141,12 +152,14 @@ All authenticated responses send `Cache-Control: no-store`; public routes are ma
 |---|---|---|
 | `app/layout.tsx` | Fonts, global CSS, private-app metadata (`noindex`) | `metadata`, `RootLayout` |
 | `app/page.tsx` | Public landing (feature summary, sign-in or dashboard link) | `Home` |
+| `app/error.tsx` | Branded client error boundary with safe digest reference, retry, and dashboard recovery link | `GlobalError` |
+| `app/not-found.tsx` | Branded force-dynamic 404 page with navigation back to dashboard and home | `metadata`, `dynamic`, `NotFound` |
 | `app/globals.css` | Tailwind v4 theme, Geist font vars, `color-scheme` | _(styles)_ |
 | `app/(auth)/login/page.tsx` + `login-form.tsx` | Sign-in form with lockout messaging; shows an actionable setup notice instead of the form when env/DB are not ready, and warns when connected to a **local** database | `LoginPage`, `LoginForm` |
-| `app/(dash)/layout.tsx` | Authenticated shell: sidebar nav, `CapabilityProvider`, `ToastProvider` | `DashLayout` |
-| `app/(dash)/dashboard/page.tsx` | Overview: project cards, key/user counts, ingest state, live API ping | `DashboardPage` |
+| `app/(dash)/layout.tsx` | Authenticated shell: sticky desktop sidebar with project quick-jump, collapsible mobile top bar, max-width main container, `CapabilityProvider`, `ToastProvider` | `DashLayout` |
+| `app/(dash)/dashboard/page.tsx` | Overview: icon stat cards, Database Keep-Alive card, project list with 1-click Env/Logs/Stats shortcuts, ingest controls, users, live API ping | `DashboardPage` |
 | `app/(dash)/projects/page.tsx` + `components/projects/project-list.tsx` | Search, status filter, grid/table, create dialog, delete confirmation | `ProjectsPage`, `ProjectList` |
-| `app/(dash)/projects/[slug]/layout.tsx` | Project shell: header + permission-aware tabs | `ProjectLayout` |
+| `app/(dash)/projects/[slug]/layout.tsx` | Project shell: breadcrumb, header + permission-aware icon tabs | `ProjectLayout` |
 | `app/(dash)/projects/[slug]/page.tsx` | Overview: notes (safe markdown), links with direct add/manage editor and new-tab indicators, ingest switches, quick links | `ProjectOverviewPage` |
 | `components/projects/project-form.tsx` | Create/edit dialog plus links-only editor in the Links card; links-only PATCH preserves other project fields. Accessible URL/type/optional-label rows, responsive layout, 20-link limit, validation feedback, duplicate-save guard, busy spinner and success confirmation; always resets pending state | `ProjectForm`, nested `submit`, `Label2` |
 | `components/projects/project-header.tsx` | Emoji/status/tags/GitHub stats + refresh | `ProjectHeader` |
@@ -165,8 +178,9 @@ All authenticated responses send `Cache-Control: no-store`; public routes are ma
 | `app/(dash)/settings/users/page.tsx` + `components/settings/users-panel.tsx` | Users, roles, overrides, delegation scope editor | `UsersPanel` |
 | `components/capabilities.tsx` | Client capability context + `canClient`/`hasAll`/`hasAny` | `CapabilityProvider`, `useCapabilities`, `canClient`, `hasAll`, `hasAny` |
 | `components/permission-gate.tsx` | `<PermissionGate permission/allOf/anyOf/fallback/mode>` — cosmetic only | `PermissionGate` |
-| `components/nav.tsx` | Sidebar nav + sign-out | `Nav`, `TopBar` |
-| `components/dashboard/app-ping.tsx` | Polls `/api/ping` and shows health | `AppPing` |
+| `components/nav.tsx` | Grouped sidebar nav (Workspace, Projects quick-jump, Administration with direct Users link and exact active matching), collapsible `MobileNav` header, `BrandMark`, user card + sign-out | `BrandMark`, `Nav`, `MobileNav`, `TopBar`, type `NavProject` |
+| `components/dashboard/app-ping.tsx` | Polls `/api/ping` and shows a live health status pill | `AppPing` |
+| `components/dashboard/database-ping-card.tsx` | One-click Database Keep-Alive dashboard card showing discovered MongoDB targets, per-DB latency/status, and last-run timestamp | `DatabasePingCard` |
 | `components/ui/*` | Dependency-free UI kit: `Button`, `Card`/`CardHeader`/`CardTitle`/`CardContent`, `Input`/`Textarea`/`Select`/`Label`/`Field`, `Table`/`THead`/`TBody`/`TR`/`TH`/`TD`, `Badge`(+`STATUS_TONE`/`LEVEL_TONE`), `Dialog`, `ToastProvider`/`useToast`, `Markdown` (no `dangerouslySetInnerHTML`) | see left |
 
 ## SDK (`packages/logger`)
@@ -216,7 +230,7 @@ All authenticated responses send `Cache-Control: no-store`; public routes are ma
 | `tests/integration/ingest.test.ts` | Log ingest hardening matrix + viewer/export/SDK download |
 | `tests/integration/analytics.test.ts` | Event ingest hardening, rollups, summary authz, tracker route |
 | `tests/integration/tracker-route.test.ts` | `/t.js` public path, immutable cache, ETag/304, masked embed snippet |
-| `tests/e2e/smoke.mjs` | Builds and boots a real production server against a real MongoDB; 63 checks across the whole product (`npm run test:e2e`) |
+| `tests/e2e/smoke.mjs` | Builds and boots a real production server against a real MongoDB and local mock Brevo server; 70 checks across passwordless OTP auth, DB keep-alive ping, projects, vault, keys, ingest, analytics, and RBAC (`npm run test:e2e`) |
 | `vitest.config.mts` | Vitest config (`@/` alias, node env, `tests/**/*.test.ts`) |
 | `scripts/create-user.ts` | CLI user creation (`npm run create-user`) |
 | `scripts/dev-local-db.mjs` | Dev-only local MongoDB launcher for testing without Atlas: data in `.data/mongo/db` (persists across restarts), then runs `next dev`/`next start` with `MONGODB_URI` injected. Refuses to run on Vercel and refuses production mode unless `MANAGER_ALLOW_LOCAL_DB=1` | _(dev helper)_ |
@@ -231,7 +245,7 @@ All authenticated responses send `Cache-Control: no-store`; public routes are ma
 - **Ingest** — hashed keys + constant-time compare, generic 401s, strict Zod whitelists that reject server-set fields, 128 KB body caps, batch caps, replay/stale guards, in-memory + durable rate limits (unique index prevents forked counters), global and per-project kill switches, bot filtering, origin soft-check on events.
 - **Ingest performance** — fingerprint dedupe resolves a whole batch in constant round trips (one `$in` lookup, one `bulkWrite` of `$inc`s, one `insertMany` of the misses) instead of one `findOneAndUpdate` per unique fingerprint. `lastUsedAt` writes are throttled to once a minute per key so key verification stops writing on every request. The SDK batches server logs on a configurable window and self-limits at 500/s, reporting anything it drops.
 - **Read performance** — every query index is project-scoped (`{projectId, ts, _id}`, `{projectId, fingerprint, ts}`, `{projectId, traceId, ts}`, `{projectId, level, ts}`, `{projectId, environment, release, ts}`) so a filter never scans another project's rows and the facet `distinct()` calls are index-backed; viewer pages are bounded by `maxTimeMS`, and the informational row count is memoised for 10s so 4s live-tail polling does not rescan the collection.
-- **Vault** — AES-256-GCM with a fresh 12-byte IV per write, `keyVer` per row, masked listings, single-value reveal with 30 s client re-mask, audited reveal/copy/export, password + type-to-confirm on export, resumable key rotation.
+- **Vault** — AES-256-GCM with a fresh 12-byte IV per write, `keyVer` per row, masked listings, single-value reveal with 30 s client re-mask, audited reveal/copy/export, Brevo step-up OTP + type-to-confirm on export, resumable key rotation.
 - **Caching** — `no-store` on every authenticated response; exports capped at 10k rows; CSV cells that could be interpreted as formulas are prefixed with `'`.
 - **Dependency floor** — minimal, deliberately chosen deps; `npm audit` clean; the SDK ships zero dependencies.
 

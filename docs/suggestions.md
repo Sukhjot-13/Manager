@@ -4,6 +4,8 @@
 > **open/parked items only**, plus the closed security/audit log.
 
 ## 🟢 Improvements
+- 2026-12-10 — **Implemented: passwordless Brevo OTP login + one-click Database Keep-Alive Ping.** Removed `ADMIN_PASSWORD` and all password requirements across login, user creation, `scripts/create-user.ts`, and `.env` export (now using a Brevo step-up verification code). Login now matches ResumeBuilder (6-box OTP input, instant sign-in magic link, 10m expiry countdown, 60s resend cooldown, shake animation, 30d remember-device option). Added one-click **Database Keep-Alive** on the Dashboard (`POST /api/databases/ping`, `lib/dbPing.ts`, `components/dashboard/database-ping-card.tsx`, gated by `databases.ping`) that auto-discovers single or multiple MongoDB URIs stored in every project's Env Vault, pings each unique cluster (`ping: 1`) with credential redaction, and persists the last run summary. Also fixed a bug in `UsersPanel` where editing a disabled user silently re-enabled them.
+- 2026-12-10 — **Idea: automated weekly DB keep-alive cron.** Add an optional authenticated cron route (`/api/cron/databases/ping` guarded by `CRON_SECRET`) wired to a weekly Vercel Cron or GitHub Action so Atlas clusters stay awake automatically even when Sukhjot forgets to click the button.
 - 2026-09-30 — **Implemented: vault import failure diagnostics.** Encryption is validated before saving; configuration failures return 503, all-failed writes return 500, database failures report safe per-key reasons and sanitized runtime classifications. Dialog preserves input and shows persistent errors; partial saves refresh the list. Vault dates now use an explicit project timezone and stable format to prevent server/browser hydration mismatches.
 - 2026-09-30 — **Implemented: Integrate tab synchronized with README.** Added JS/TS downloads, separate channel keys/env, cached optional server setup with Next.js `after`, browser provider and independent analytics, a usable tracker tag from a pasted existing key, verification and troubleshooting. Generated examples have execution regressions; invalid/wrong-kind key text stays out of commands.
 - 2026-09-29 — **Implemented: reusable integration guide.** README now covers key placement,
@@ -24,10 +26,7 @@
 - 2026-09-28 — **Per-dimension cardinality on `daily_stats`**: now capped at 200 keys per
   dimension per day (overflow → `__other__`). A long-term option is dropping dimensions older
   than N days or moving them to their own collection if a spammer keeps inflating them.
-- 2026-09-28 — Delete the unused placeholder SVGs (`public/next.svg`, `vercel.svg`, `file.svg`,
-  `globe.svg`, `window.svg`) now that the boilerplate landing page is gone.
-- 2026-09-28 — Consider an `app/error.tsx` + `app/not-found.tsx` with branded styling; both are
-  currently framework defaults.
+- 2026-12-10 — **Implemented: branded error/not-found pages and starter SVG cleanup.** Added branded `app/error.tsx` (safe digest-only reference, retry + dashboard actions) and `app/not-found.tsx` (force-dynamic 404 screen) and removed the unused Next.js starter SVGs (`public/next.svg`, `vercel.svg`, `file.svg`, `globe.svg`, `window.svg`).
 - 2026-09-28 — Server-side rendering of the log viewer's first page (currently client-fetched
   after mount) would make deep links shareable and improve perceived speed.
 

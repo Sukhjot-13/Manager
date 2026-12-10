@@ -6,8 +6,14 @@ const REQUIRED_VARS = [
   "ENV_MASTER_KEY",
   "VISITOR_PEPPER",
   "ADMIN_EMAIL",
-  "ADMIN_PASSWORD",
+  "BREVO_API_KEY",
 ] as const;
+
+function hasBrevoSender(): boolean {
+  const primary = process.env.BREVO_SENDER_EMAIL?.trim();
+  const fallback = process.env.EMAIL_FROM?.trim();
+  return Boolean(primary || fallback);
+}
 
 export type DatabaseKind = "atlas" | "local" | "memory_server" | "unknown";
 
@@ -34,10 +40,14 @@ export function databaseKind(uri = process.env.MONGODB_URI): { kind: DatabaseKin
 }
 
 export function missingEnvVars(): string[] {
-  return REQUIRED_VARS.filter((name) => {
+  const missing: string[] = REQUIRED_VARS.filter((name) => {
     const value = process.env[name];
     return value === undefined || value.trim() === "";
   });
+  if (!hasBrevoSender()) {
+    missing.push("BREVO_SENDER_EMAIL");
+  }
+  return missing;
 }
 
 export async function checkReadiness(): Promise<ReadinessReport> {

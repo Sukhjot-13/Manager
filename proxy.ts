@@ -12,6 +12,8 @@ const PUBLIC_PATHS = new Set([
   "/login",
   "/api/ping",
   "/api/auth/login",
+  "/api/auth/otp",
+  "/api/auth/verify-otp",
   "/api/auth/logout",
   "/t.js",
 ]);
@@ -144,6 +146,9 @@ function guardForPath(pathname: string): PermissionKey | null {
   }
   if (pathname.includes("/analytics") || pathname.includes("/events")) {
     return "analytics.view";
+  }
+  if (pathname.startsWith("/api/databases")) {
+    return "databases.ping";
   }
   if (pathname.startsWith("/api/projects")) {
     return "projects.view";

@@ -36,7 +36,6 @@ export function UsersPanel({
   const [pending, setPending] = useState(false);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
-  const [password, setPassword] = useState("");
   const [role, setRole] = useState<RoleKey>("USER");
   const [delegated, setDelegated] = useState(false);
   const [minTargetRank, setMinTargetRank] = useState(100);
@@ -47,7 +46,6 @@ export function UsersPanel({
   function reset() {
     setEmail("");
     setName("");
-    setPassword("");
     setRole("USER");
     setDelegated(false);
     setMinTargetRank(100);
@@ -60,7 +58,6 @@ export function UsersPanel({
     setEditing(user);
     setEmail(user.email);
     setName(user.name);
-    setPassword("");
     setRole(user.role);
     setDelegated(user.permissionManagement?.enabled === true);
     setMinTargetRank(user.permissionManagement?.minTargetRank ?? 100);
@@ -82,7 +79,6 @@ export function UsersPanel({
         ? {
             email: email.trim(),
             name: name.trim(),
-            password,
             role,
             overrides,
             ...(delegated
@@ -97,8 +93,6 @@ export function UsersPanel({
           }
         : {
             name: name.trim(),
-            ...(password === "" ? {} : { password }),
-            disabled: editing.disabled ? false : undefined,
             overrides,
             ...(delegated
               ? {
@@ -271,8 +265,8 @@ export function UsersPanel({
         title={editing === null ? "New user" : `Edit ${editing.email}`}
         description={
           editing === null
-            ? "The password is hashed with bcrypt and never returned again."
-            : "Leave the password blank to keep the current one."
+            ? "Users sign in passwordlessly with a one-time code sent to their email via Brevo."
+            : "Update the user's name, permission overrides, or delegated scope."
         }
         footer={
           <>
@@ -302,20 +296,6 @@ export function UsersPanel({
                 id="user-name"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-              />
-            </Field>
-            <Field
-              label={editing === null ? "Password" : "New password"}
-              htmlFor="user-password"
-              hint="Minimum 10 characters"
-            >
-              <Input
-                id="user-password"
-                type="password"
-                required={editing === null}
-                minLength={10}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
               />
             </Field>
             <Field label="Role" htmlFor="user-role">

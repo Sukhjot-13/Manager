@@ -187,7 +187,6 @@ export const analyticsQuerySchema = z.object({
 export const userCreateSchema = z.object({
   email: z.string().email().max(200),
   name: z.string().max(80).default(""),
-  password: z.string().min(10).max(200),
   role: z.enum(["ADMIN", "DEVELOPER", "USER"]),
   overrides: z.record(z.string(), z.enum(["allow", "deny"])).default({}),
   permissionManagement: z
@@ -201,7 +200,6 @@ export const userCreateSchema = z.object({
 
 export const userUpdateSchema = z.object({
   name: z.string().max(80).optional(),
-  password: z.string().min(10).max(200).optional(),
   disabled: z.boolean().optional(),
   overrides: z.record(z.string(), z.enum(["allow", "deny"])).optional(),
   permissionManagement: z
@@ -220,7 +218,12 @@ export const settingsUpdateSchema = z.object({
   maxEventBatch: z.number().int().min(1).max(MAX_EVENT_BATCH).optional(),
 });
 
-export const loginSchema = z.object({
-  email: z.string().email().max(200),
-  password: z.string().min(1).max(200),
+export const otpRequestSchema = z.object({
+  email: z.string().trim().email().max(200),
+});
+
+export const otpVerifySchema = z.object({
+  email: z.string().trim().email().max(200),
+  otp: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit login code."),
+  remember: z.boolean().optional(),
 });

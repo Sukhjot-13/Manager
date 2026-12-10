@@ -10,7 +10,8 @@ export const TEST_ENV: Record<string, string> = {
   ENV_MASTER_KEY: "a".repeat(64),
   VISITOR_PEPPER: "test-visitor-pepper",
   ADMIN_EMAIL: "owner@example.com",
-  ADMIN_PASSWORD: "correct-horse-battery-staple",
+  BREVO_API_KEY: "test-brevo-api-key",
+  BREVO_SENDER_EMAIL: "noreply@example.com",
 };
 
 export async function startTestDatabase(): Promise<string> {

@@ -72,7 +72,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     const user = await createUser({
       email: data.email,
       name: data.name,
-      password: data.password,
       role: data.role,
       overrides: data.overrides as Record<PermissionKey, "allow" | "deny">,
       ...(data.permissionManagement === undefined

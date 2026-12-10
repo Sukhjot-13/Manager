@@ -3,7 +3,8 @@ import { authSecret } from "@/lib/env";
 import { ROLES, isRoleKey, type RoleKey } from "@/lib/permissions";
 
 export const SESSION_COOKIE = "mgr_session";
-export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 15;
+export const SESSION_TTL_REMEMBER_SECONDS = 60 * 60 * 24 * 30;
 
 export type SessionClaims = {
   sub: string;
@@ -13,7 +14,10 @@ export type SessionClaims = {
   level: number;
 };
 
-export async function signSessionToken(claims: SessionClaims): Promise<string> {
+export async function signSessionToken(
+  claims: SessionClaims,
+  ttlSeconds: number = SESSION_TTL_SECONDS,
+): Promise<string> {
   return new SignJWT({
     email: claims.email,
     name: claims.name,
@@ -23,7 +27,7 @@ export async function signSessionToken(claims: SessionClaims): Promise<string> {
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(claims.sub)
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_TTL_SECONDS}s`)
+    .setExpirationTime(`${ttlSeconds}s`)
     .sign(authSecret());
 }
 
@@ -62,7 +66,9 @@ export async function verifySessionToken(
   }
 }
 
-export function sessionCookieOptions(): {
+export function sessionCookieOptions(
+  maxAge: number = SESSION_TTL_SECONDS,
+): {
   httpOnly: boolean;
   secure: boolean;
   sameSite: "lax";
@@ -74,7 +80,7 @@ export function sessionCookieOptions(): {
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: SESSION_TTL_SECONDS,
+    maxAge,
   };
 }
 

@@ -13,7 +13,11 @@ const userSchema = new Schema(
   {
     email: { type: String, required: true, unique: true, lowercase: true, index: true },
     name: { type: String, default: "" },
-    passwordHash: { type: String, required: true },
+    passwordHash: { type: String, default: "" },
+    otpHash: { type: String, default: undefined },
+    otpExpiresAt: { type: Date, default: undefined },
+    otpAttempts: { type: Number, default: 0 },
+    lastOtpSentAt: { type: Date, default: undefined },
     role: { type: String, enum: ["ADMIN", "DEVELOPER", "USER"], required: true },
     accessLevel: { type: Number, required: true, min: 0 },
     overrides: { type: Map, of: String, default: undefined },

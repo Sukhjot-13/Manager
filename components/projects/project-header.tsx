@@ -44,22 +44,29 @@ export function ProjectHeader({
 
   return (
     <div className="mt-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-3xl" aria-hidden>
+      <div className="flex flex-wrap items-center gap-3.5">
+        <span
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-white text-2xl shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
+          aria-hidden
+        >
           {project.emoji}
         </span>
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{project.name}</h1>
-          <p className="text-xs text-zinc-500">/{project.slug}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
+              {project.name}
+            </h1>
+            <Badge tone={STATUS_TONE[project.status] ?? "neutral"}>{project.status}</Badge>
+            {!project.ingestEnabled ? <Badge tone="red">ingest off</Badge> : null}
+            {!project.analyticsEnabled ? (
+              <Badge tone="amber">analytics off</Badge>
+            ) : null}
+          </div>
+          <p className="mt-0.5 font-mono text-xs text-zinc-500">/{project.slug}</p>
         </div>
-        <Badge tone={STATUS_TONE[project.status] ?? "neutral"}>{project.status}</Badge>
-        {!project.ingestEnabled ? <Badge tone="red">ingest off</Badge> : null}
-        {!project.analyticsEnabled ? (
-          <Badge tone="amber">analytics off</Badge>
-        ) : null}
       </div>
       {project.description !== "" ? (
-        <p className="mt-3 max-w-2xl text-sm text-zinc-600 dark:text-zinc-400">
+        <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-600 dark:text-zinc-400">
           {project.description}
         </p>
       ) : null}
@@ -72,9 +79,9 @@ export function ProjectHeader({
             href={`https://github.com/${project.githubRepo}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 bg-white px-2.5 py-0.5 text-xs text-zinc-600 transition-colors hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
-            <FolderGit2 size={13} />
+            <FolderGit2 size={12} />
             {project.githubRepo}
           </a>
         ) : null}
@@ -102,7 +109,7 @@ export function ProjectHeader({
               onClick={refreshGithub}
               disabled={refreshing}
             >
-              <RefreshCw size={12} />
+              <RefreshCw size={12} className={refreshing ? "animate-spin" : undefined} />
               {refreshing ? "Refreshing" : "Refresh"}
             </Button>
           </PermissionGate>

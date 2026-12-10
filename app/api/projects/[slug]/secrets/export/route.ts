@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { authorize, errorResponse, forbidden, notFound } from "@/lib/auth";
-import { verifyPassword } from "@/lib/authService";
+import { verifyStepUpOtp } from "@/lib/authService";
 import { getProjectBySlug } from "@/lib/projects";
 import { ENVIRONMENTS } from "@/lib/db/secrets";
 import { exportEnv } from "@/lib/secrets";
@@ -14,7 +14,7 @@ const NO_STORE = { "Cache-Control": "no-store" };
 const exportRequestSchema = z.object({
   environment: z.enum(ENVIRONMENTS),
   confirm: z.literal("EXPORT"),
-  password: z.string().min(1).max(200),
+  otp: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit verification code."),
 });
 
 export async function POST(
@@ -44,12 +44,12 @@ export async function POST(
         { status: 400, headers: NO_STORE },
       );
     }
-    const verified = await verifyPassword(
+    const verified = await verifyStepUpOtp(
       principal.email,
-      parsed.data.password,
+      parsed.data.otp,
     );
     if (!verified) {
-      throw forbidden("password re-entry failed");
+      throw forbidden("verification code invalid or expired");
     }
     const text = await exportEnv(
       String(project._id),

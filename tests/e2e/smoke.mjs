@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import http from "node:http";
 import process from "node:process";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
@@ -11,7 +12,8 @@ const ENV = {
   ENV_MASTER_KEY: "b".repeat(64),
   VISITOR_PEPPER: "e2e-visitor-pepper",
   ADMIN_EMAIL: "owner@example.com",
-  ADMIN_PASSWORD: "correct-horse-battery-staple",
+  BREVO_API_KEY: "e2e-brevo-api-key",
+  BREVO_SENDER_EMAIL: "noreply@example.com",
   APP_TZ: "UTC",
 };
 
@@ -59,6 +61,43 @@ async function json(path, init) {
   return { response, body };
 }
 
+async function startMockBrevoServer() {
+  const inbox = [];
+  const mockServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      try {
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        inbox.push({
+          apiKey: req.headers["api-key"] ?? "",
+          payload,
+        });
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ messageId: `e2e-${inbox.length}` }));
+      } catch {
+        res.writeHead(400);
+        res.end();
+      }
+    });
+  });
+
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  const address = mockServer.address();
+  const url = `http://127.0.0.1:${address.port}/v3/smtp/email`;
+  return {
+    url,
+    inbox,
+    close: () => new Promise((resolve) => mockServer.close(() => resolve())),
+  };
+}
+
+function extractOtp(emailEntry) {
+  const text = String(emailEntry?.payload?.textContent ?? "");
+  const match = text.match(/\b(\d{6})\b/);
+  return match ? match[1] : "";
+}
+
 async function waitForServer(child, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -92,12 +131,16 @@ for (const signal of ["SIGINT", "SIGTERM", "exit"]) {
 }
 
 async function main() {
-  process.stdout.write("starting in-memory MongoDB…\n");
+  process.stdout.write("starting in-memory MongoDB & local mock Brevo…\n");
   const mongo = await MongoMemoryServer.create();
+  const mongoUri = mongo.getUri("manager_e2e");
+  const brevo = await startMockBrevoServer();
   const env = {
     ...process.env,
     ...ENV,
-    MONGODB_URI: mongo.getUri("manager_e2e"),
+    MONGODB_URI: mongoUri,
+    BREVO_API_URL: brevo.url,
+    NEXT_PUBLIC_APP_URL: ORIGIN,
     NODE_ENV: "production",
     PORT: String(PORT),
   };
@@ -130,26 +173,42 @@ async function main() {
     check("no framework fingerprint", home.headers.get("x-powered-by") === null);
     check("private app is not indexable", (await home.text()).includes('name="robots" content="noindex'));
 
-    process.stdout.write("\nauth gate\n");
+    process.stdout.write("\nauth gate (passwordless Brevo OTP)\n");
     const anonDash = await call("/dashboard");
     check("unauthenticated page redirects to /login", anonDash.status === 307 && (anonDash.headers.get("location") ?? "").includes("/login"));
     const anonApi = await call("/api/projects");
     check("unauthenticated API returns 401", anonApi.status === 401);
-    const badLogin = await json("/api/auth/login", {
+    const legacyLogin = await json("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email: ENV.ADMIN_EMAIL, password: "wrong-password" }),
+      body: JSON.stringify({ email: ENV.ADMIN_EMAIL, password: "any-password" }),
     });
-    check("wrong password is a generic 401", badLogin.response.status === 401 && badLogin.body.error === "invalid_credentials", `status ${badLogin.response.status} body ${JSON.stringify(badLogin.body)}`);
-    const login = await json("/api/auth/login", {
+    check("legacy password login is disabled (410)", legacyLogin.response.status === 410 && legacyLogin.body?.error === "password_login_disabled", `status ${legacyLogin.response.status}`);
+
+    const sendOwnerOtp = await json("/api/auth/otp", {
       method: "POST",
-      body: JSON.stringify({ email: ENV.ADMIN_EMAIL, password: ENV.ADMIN_PASSWORD }),
+      body: JSON.stringify({ email: ENV.ADMIN_EMAIL }),
     });
-    check("owner can sign in", login.response.status === 200, `status ${login.response.status} body ${JSON.stringify(login.body)} headers ${JSON.stringify([...login.response.headers])}`);
-    check("session cookie is HttpOnly + SameSite", (login.response.headers.get("set-cookie") ?? "").toLowerCase().includes("httponly"));
+    check("owner OTP request succeeds", sendOwnerOtp.response.status === 200, `status ${sendOwnerOtp.response.status}`);
+    const ownerEmail = brevo.inbox.at(-1);
+    const ownerOtp = extractOtp(ownerEmail);
+    check("Brevo received owner OTP email + magic link", ownerEmail?.apiKey === ENV.BREVO_API_KEY && ownerOtp.length === 6 && String(ownerEmail?.payload?.htmlContent ?? "").includes("/login?email="));
+
+    const badVerify = await json("/api/auth/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ email: ENV.ADMIN_EMAIL, otp: ownerOtp === "000000" ? "111111" : "000000" }),
+    });
+    check("wrong OTP returns generic 401", badVerify.response.status === 401 && badVerify.body?.error === "invalid_or_expired_otp", `status ${badVerify.response.status} body ${JSON.stringify(badVerify.body)}`);
+
+    const verifyOwner = await json("/api/auth/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ email: ENV.ADMIN_EMAIL, otp: ownerOtp, remember: true }),
+    });
+    check("owner can sign in via Brevo OTP", verifyOwner.response.status === 200, `status ${verifyOwner.response.status} body ${JSON.stringify(verifyOwner.body)}`);
+    check("session cookie is HttpOnly + SameSite", (verifyOwner.response.headers.get("set-cookie") ?? "").toLowerCase().includes("httponly"));
 
     const dash = await call("/dashboard");
     const dashHtml = await dash.text();
-    check("dashboard renders for the owner", dash.status === 200 && dashHtml.includes("Dashboard"));
+    check("dashboard renders for the owner with Database Keep-Alive", dash.status === 200 && dashHtml.includes("Dashboard") && dashHtml.includes("Database Keep-Alive"));
     check("dashboard is no-store", dash.headers.get("cache-control")?.includes("no-store") === true);
 
     process.stdout.write("\nprojects\n");
@@ -181,12 +240,8 @@ async function main() {
     const relisted = await json(`/api/projects/${slug}/keys`);
     check("key list never returns the full key", JSON.stringify(relisted.body).includes(serverKey) === false);
 
-    // The cross-project screen (/settings/keys) issues keys through POST /api/keys, a
-    // different route from the per-project one above. It shipped as a 405 because only the
-    // per-project POST was ever exercised, so it is checked here over real HTTP.
     process.stdout.write("\ncross-project keys\n");
     const projectId = created.body?.project?.id ?? "";
-    // An explicit empty cookie stops call() from attaching the signed-in session.
     const anonCreate = await call("/api/keys", {
       method: "POST",
       headers: { "Content-Type": "application/json", cookie: "" },
@@ -268,21 +323,41 @@ async function main() {
     const csvBody = await csv.text();
     check("CSV export works and is no-store", csv.status === 200 && csvBody.includes("payment_failed") && csv.headers.get("cache-control") === "no-store");
 
-    process.stdout.write("\nsecrets vault\n");
+    process.stdout.write("\nsecrets vault + database keep-alive ping\n");
     const secret = await json(`/api/projects/${slug}/secrets`, {
       method: "POST",
       body: JSON.stringify({ environment: "prod", key: "STRIPE_KEY", value: "sk-live-supersecret123" }),
     });
     check("secret stored", secret.response.status === 200 || secret.response.status === 201);
+    const dbSecret = await json(`/api/projects/${slug}/secrets`, {
+      method: "POST",
+      body: JSON.stringify({ environment: "prod", key: "MONGODB_URI", value: mongoUri }),
+    });
+    check("project MONGODB_URI stored in vault", dbSecret.response.status === 200 || dbSecret.response.status === 201);
     const secrets = await json(`/api/projects/${slug}/secrets`);
     check("list is masked only", JSON.stringify(secrets.body).includes("sk-live-supersecret123") === false && JSON.stringify(secrets.body).includes("STRIPE_KEY"));
-    const secretId = secrets.body.secrets[0].id;
-    const reveal = await json(`/api/secrets/${secretId}/reveal`, { method: "POST" });
+    const stripeSecret = secrets.body.secrets.find((s) => s.key === "STRIPE_KEY");
+    const reveal = await json(`/api/secrets/${stripeSecret.id}/reveal`, { method: "POST" });
     check("reveal returns the value and is no-store", reveal.body.value === "sk-live-supersecret123" && reveal.response.headers.get("cache-control") === "no-store");
     const audit = await json(`/api/projects/${slug}/secrets/audit`);
     check("reveal is audited", (audit.body.audit ?? []).some((entry) => entry.action === "reveal"), JSON.stringify(audit.body).slice(0, 200));
     const envPage = await call(`/projects/${slug}/env`);
     check("vault page renders", envPage.status === 200 && (await envPage.text()).includes("STRIPE_KEY"));
+
+    const dbPing = await json("/api/databases/ping", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    check(
+      "one-click database keep-alive ping reaches stored project DB",
+      dbPing.response.status === 200 && dbPing.body?.report?.total === 1 && dbPing.body?.report?.okCount === 1,
+      JSON.stringify(dbPing.body),
+    );
+    const dbPingState = await json("/api/databases/ping");
+    check(
+      "GET /api/databases/ping returns persisted lastRun",
+      dbPingState.response.status === 200 && dbPingState.body?.lastRun?.okCount === 1,
+    );
 
     process.stdout.write("\nanalytics\n");
     const analyticsKey = await json(`/api/projects/${slug}/keys`, {
@@ -343,19 +418,26 @@ async function main() {
     check("settings page renders", settingsPage.status === 200 && (await settingsPage.text()).includes("Ingest kill switches"));
     const users = await json("/api/users", {
       method: "POST",
-      body: JSON.stringify({ email: "dev@example.com", password: "developer-pass-1", role: "DEVELOPER" }),
+      body: JSON.stringify({ email: "dev@example.com", role: "DEVELOPER" }),
     });
-    check("user created with the right rank", users.response.status === 201 && users.body.user.accessLevel === 50);
+    check("passwordless user created with the right rank", users.response.status === 201 && users.body.user.accessLevel === 50);
     const usersPage = await call("/settings/users");
     check("users page renders", usersPage.status === 200 && (await usersPage.text()).includes("dev@example.com"));
 
     process.stdout.write("\nnon-admin isolation\n");
     const ownerCookie = cookie;
-    const devLogin = await json("/api/auth/login", {
+    cookie = "";
+    const sendDevOtp = await json("/api/auth/otp", {
       method: "POST",
-      body: JSON.stringify({ email: "dev@example.com", password: "developer-pass-1" }),
+      body: JSON.stringify({ email: "dev@example.com" }),
     });
-    check("developer can sign in", devLogin.response.status === 200);
+    const devOtp = extractOtp(brevo.inbox.at(-1));
+    check("developer OTP delivered via Brevo", sendDevOtp.response.status === 200 && devOtp.length === 6);
+    const devLogin = await json("/api/auth/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ email: "dev@example.com", otp: devOtp }),
+    });
+    check("developer can sign in via Brevo OTP", devLogin.response.status === 200);
     const devSettings = await call("/api/settings");
     check("developer blocked from settings", devSettings.status === 403);
     const devUsers = await call("/api/users");
@@ -373,6 +455,7 @@ async function main() {
   } finally {
     shutdown(server);
     server = null;
+    await brevo.close();
     await mongo.stop();
   }
 
