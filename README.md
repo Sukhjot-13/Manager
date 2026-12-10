@@ -55,13 +55,15 @@ npm run provision:projects     # create projects + keys -> .manager-keys.local.j
 warning, and the helper refuses to run on Vercel. `npm run dev` / `npm start` are unaffected
 and still require a real `MONGODB_URI`.
 
-Generate the secrets instead of typing them:
+#### Copy-paste command to generate all required secret tokens
+
+Run this in your terminal to print ready-to-paste `AUTH_SECRET`, `ENV_MASTER_KEY` (64 hex chars), and `VISITOR_PEPPER` lines for `.env.local` or Vercel env vars:
 
 ```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # AUTH_SECRET
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # ENV_MASTER_KEY
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # VISITOR_PEPPER
+node -e "const c = require('crypto'); console.log(['AUTH_SECRET', 'ENV_MASTER_KEY', 'VISITOR_PEPPER'].map(k => k + '=' + c.randomBytes(32).toString('hex')).join('\n'));"
 ```
+
+*(Or generate a single 64-hex-char value anytime with `openssl rand -hex 32`.)*
 
 Sign in at `/login` by entering `ADMIN_EMAIL` and verifying the 6-digit code (or clicking the
 instant sign-in link) sent via Brevo. The first OTP request for `ADMIN_EMAIL` automatically
