@@ -1,24 +1,41 @@
 # Manager — Personal Project Control Center
 
-One web app to manage every project: registry, centralized logging, an encrypted secrets
-vault, GitHub links, and analytics. Single owner (plus optional extra users with roles),
-Next.js App Router, MongoDB Atlas, deployed on Vercel Hobby.
+One web app to manage every project: registry, encrypted secrets vault, one-click MongoDB
+database keep-alive ping, centralized logging, GitHub links, and privacy-first analytics.
+Single owner (plus optional extra users with roles), passwordless Brevo email OTP login,
+Next.js 16 App Router, React 19, MongoDB Atlas, deployed on Vercel Hobby.
 
-> **Status: P0–P5 built.** 438 unit/integration tests + a 63-check production smoke test
-> (`npm test`, `npm run test:e2e`).
-> Specification: [`docs/plan.md`](docs/plan.md) · inventory: [`docs/architecture.md`](docs/architecture.md)
+> **Current state (2026-12-10):** `npm run lint` clean · `npm run typecheck` clean · `npm test` **447 unit/integration tests** · `npm run test:e2e` **70-check production smoke test** · `npm run build` clean.
+> Specification: [`docs/plan.md`](docs/plan.md) · inventory: [`docs/architecture.md`](docs/architecture.md) · log: [`docs/suggestions.md`](docs/suggestions.md)
+
+## 🤖 Guide for AI Agents & Contributors
+
+Read these first before modifying code:
+
+- **[`AGENTS.md`](AGENTS.md)** — Mandatory working rules: always greet **Sukhjot**, update `docs/architecture.md` and `docs/suggestions.md` on every change, and run `npm run verify` before declaring done.
+- **[`docs/architecture.md`](docs/architecture.md)** — Always-current inventory of every file, API route, model, helper, and environment variable.
+- **[`docs/plan.md`](docs/plan.md)** — Product specification, security threat model, and architecture decisions.
+- **[`docs/suggestions.md`](docs/suggestions.md)** — Open improvements, parked feature ideas, and closed security/audit history.
+
+### Key Architectural Invariants
+- **Passwordless Brevo OTP Auth (No Passwords):** `POST /api/auth/login` returns `410 password_login_disabled`. All sign-ins use `POST /api/auth/otp` + `POST /api/auth/verify-otp` (6-digit code + instant sign-in magic link, 60s resend cooldown, 10m expiry, 5-attempt lockout, 15d / 30d remembered HttpOnly session cookie). `.env` export uses a Brevo step-up verification code (`POST /api/auth/step-up-otp`) + typing `EXPORT`.
+- **Client Bundle Boundary:** No `"use client"` file may value-import any module that touches `mongoose` (`import type` is fine). Enforced by `tests/unit/client-bundle-boundary.test.ts`. Shared browser-safe types live in `lib/projectTypes.ts`, `lib/otpInput.ts`, `lib/keyForm.ts`, etc.
+- **Per-Request Nonce CSP:** Every page renders dynamically (`export const dynamic = "force-dynamic"`) so `proxy.ts` + `lib/csp.ts` inject a fresh CSP nonce per request with no `'unsafe-inline'` scripts.
+- **Database Keep-Alive Ping:** `lib/dbPing.ts` + `POST/GET /api/databases/ping` (gated by `databases.ping`) auto-discovers single or multiple `mongodb://` / `mongodb+srv://` secrets across all projects' Env Vaults, deduplicates live clusters, runs `{ ping: 1 }` with credential redaction, and persists the last run in `AppSettingModel`.
+- **Verification commands:** `npm run verify` (`lint` + `typecheck` + `test` + `build`) and `npm run test:e2e`.
 
 ## Requirements
 
 - Node.js 24+, npm 11+
-- A free MongoDB Atlas M0 cluster (the app refuses to work without a reachable database)
+- A MongoDB Atlas cluster (or local MongoDB via `npm run dev:local-db` for testing)
+- A [Brevo](https://www.brevo.com/) account with a verified sender email (for OTP login & `.env` export step-up codes)
 
 ## Setup
 
 ```bash
 npm install
-cp .env.example .env.local     # then fill in every value
-npm run create-user            # optional: add developer/user accounts
+cp .env.example .env.local     # then fill in every required value
+npm run create-user            # optional: add developer/user accounts (passwordless)
 npm run dev                    # http://localhost:3000
 ```
 
@@ -46,12 +63,14 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # ENV
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # VISITOR_PEPPER
 ```
 
-Sign in at `/login` with `ADMIN_EMAIL` / `ADMIN_PASSWORD`. The first successful login
-registers that account as the root admin (rank 0).
+Sign in at `/login` by entering `ADMIN_EMAIL` and verifying the 6-digit code (or clicking the
+instant sign-in link) sent via Brevo. The first OTP request for `ADMIN_EMAIL` automatically
+provisions that account as the root admin (rank `0`) — no `ADMIN_PASSWORD` is needed.
 
 If anything above is missing, the app tells you exactly what instead of failing silently:
-`/login` shows a setup panel listing the unset variables, `POST /api/auth/login` answers
-`503 {"error":"not_ready","setup":…,"missingEnv":[…]}`, and `GET /api/ping` reports
+`/login` shows a setup panel listing the unset variables, `POST /api/auth/otp` and
+`POST /api/auth/verify-otp` answer `503 {"error":"not_ready","setup":…,"missingEnv":[…]}`,
+and `GET /api/ping` reports
 `{"ok":false,"setup":"env_missing"|"database_unreachable","missingEnv":[…]}`
 (variable **names** only — never values).
 
@@ -70,36 +89,38 @@ Manager its own database and generate independent secrets; never commit real val
 | Variable | Purpose / value |
 |---|---|
 | `MONGODB_URI` | Connection string including Manager's database name, e.g. `manager`. |
-| `AUTH_SECRET` | Session-signing secret, at least 32 characters. Rotating it invalidates existing sessions. |
-| `ADMIN_EMAIL` | Owner's login email. First successful owner login creates/promotes the root admin. |
-| `ADMIN_PASSWORD` | Owner's login password. |
-| `ENV_MASTER_KEY` | Vault encryption key: exactly **64 hex characters**. Back it up; existing encrypted secrets require this key. Use Settings for rotation on an existing database. |
-| `VISITOR_PEPPER` | Random secret for anonymous analytics visitor IDs. Rotation changes visitor identity calculations. |
+| `AUTH_SECRET` | Session-signing secret, at least 32 characters (HS256). Rotating it immediately invalidates all sessions. |
+| `ADMIN_EMAIL` | Root owner's email. Auto-provisioned as root `ADMIN` (rank `0`) on first OTP login — no password needed. |
+| `BREVO_API_KEY` | Brevo transactional email API key for passwordless login codes and `.env` export step-up codes. |
+| `BREVO_SENDER_EMAIL` *(or `EMAIL_FROM`)* | Verified Brevo sender address (`EMAIL_FROM` is accepted as a fallback if `BREVO_SENDER_EMAIL` is unset). |
+| `ENV_MASTER_KEY` | Vault encryption key: exactly **64 hex characters** (32 bytes, AES-256-GCM). Back it up offline; existing encrypted secrets require this key. Use Settings for rotation on an existing database. |
+| `VISITOR_PEPPER` | Random secret for daily-rotating anonymous analytics visitor IDs. Rotation resets unique-visitor calculations. |
 
 ### Optional app settings
 
 | Variable | Purpose / default |
 |---|---|
-| `GITHUB_TOKEN` | Read-only GitHub token for repository enrichment and higher API rate limits. |
+| `NEXT_PUBLIC_APP_URL` / `APP_URL` | Public base URL used for instant sign-in magic links in OTP emails (`NEXT_PUBLIC_APP_URL` checked first, then `APP_URL`, then incoming request origin). |
+| `GITHUB_TOKEN` | Read-only GitHub PAT for repository enrichment and higher API rate limits. |
 | `APP_TZ` | Dashboard display timezone; defaults to `UTC`, e.g. `America/Toronto`. |
 
-Manager uses password login and needs no email-provider or AI-provider credentials.
+`ADMIN_PASSWORD` is **removed** and unused — you can delete it from hosting env vars.
 The `MANAGER_*` / `NEXT_PUBLIC_MANAGER_*` block under **Wiring your projects in**
-belongs to the consuming sites; create separate project keys for Finance and Resume Builder.
+belongs to consuming sites (`finance-app`, `ResumeBuilder`, etc.), not Manager itself.
 
-### Local helpers and administration scripts (not required for hosting)
+### Local helpers, testing, and administration scripts (not required for hosting)
 
 | Variable | Used by / purpose |
 |---|---|
 | `CREATE_USER_EMAIL` | `npm run create-user`: target account email; prompted when interactive. |
 | `CREATE_USER_NAME` | `npm run create-user`: display name (may be empty when prompted). |
-| `CREATE_USER_PASSWORD` | `npm run create-user`: password, at least 10 characters; prompted when interactive. |
-| `CREATE_USER_ROLE` | `npm run create-user`: `admin`, `developer` or `user`; prompted when interactive. |
-| `MANAGER_LOCAL_MONGO_PORT` | Local MongoDB launcher; defaults to `27099`. |
+| `CREATE_USER_ROLE` | `npm run create-user`: `admin`, `developer` or `user`; prompted when interactive (users are passwordless and sign in via Brevo OTP). |
+| `BREVO_API_URL` | **Test-only, loopback-restricted** (`127.0.0.1` / `localhost` / `::1`) Brevo endpoint override used by `tests/e2e/smoke.mjs` so E2E tests exercise the real OTP email path locally without external traffic. |
+| `MANAGER_LOCAL_MONGO_PORT` | Local MongoDB launcher (`scripts/dev-local-db.mjs`); defaults to `27099`. |
 | `MANAGER_ALLOW_LOCAL_DB` | `1` explicitly permits the production-mode local database helper; `npm run start:local-db` sets it. Never a hosted database option. |
 | `PORT` | `start:local-db` web port; defaults to `3000`. |
-| `MANAGER_PUBLIC_ORIGIN` | Project provisioning: public Manager origin written into generated integration configuration. |
-| `MANAGER_ENDPOINT` | Provisioning fallback origin (default `http://127.0.0.1:3000`); also benchmark target (default `http://127.0.0.1:3300`). |
+| `MANAGER_PUBLIC_ORIGIN` | Project provisioning (`scripts/provision-projects.ts`): public Manager origin written into generated integration configuration. |
+| `MANAGER_ENDPOINT` | Provisioning fallback origin (default `http://127.0.0.1:3000`); also benchmark target (`scripts/bench-ingest.mjs`, default `http://127.0.0.1:3300`). |
 | `MANAGER_LOG_KEY` | `scripts/bench-ingest.mjs`: synthetic test project's `mlk_` server key. |
 | `MANAGER_APP_ID` | Benchmark SDK context; defaults to `resume-builder`. |
 
@@ -110,19 +131,21 @@ from the connection string. These are not additional secrets to provision.
 Example app configuration (placeholders only):
 
 ```dotenv
-MONGODB_URI=mongodb+srv://USER:PASSWORD@CLUSTER/manager?retryWrites=true&w=majority
+MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>/manager?retryWrites=true&w=majority
 AUTH_SECRET=REPLACE_WITH_RANDOM_SECRET
 ADMIN_EMAIL=owner@example.com
-ADMIN_PASSWORD=REPLACE_WITH_OWNER_PASSWORD
+BREVO_API_KEY=REPLACE_WITH_BREVO_API_KEY
+BREVO_SENDER_EMAIL=noreply@example.com
 ENV_MASTER_KEY=REPLACE_WITH_64_HEX_CHARACTERS
 VISITOR_PEPPER=REPLACE_WITH_ANOTHER_RANDOM_SECRET
+# NEXT_PUBLIC_APP_URL=https://your-manager-host
 # GITHUB_TOKEN=
 # APP_TZ=America/Toronto
 ```
 
 After changing server configuration, restart locally or redeploy. On a fresh Manager
-database, sign in as the owner, create each site's project, then generate its server,
-client and analytics keys. Old keys from another Manager database do not authenticate.
+database, sign in as the owner via Brevo OTP, create each site's project, then generate its
+server, client and analytics keys. Old keys from another Manager database do not authenticate.
 
 ## Scripts
 
@@ -133,17 +156,18 @@ client and analytics keys. Old keys from another Manager database do not authent
 | `npm start` | Serves the production build (strict CSP) |
 | `npm run lint` | ESLint (next core-web-vitals + TypeScript) |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | **Single test entry point** — all unit + integration suites (Vitest + in-memory MongoDB) |
+| `npm test` | **Single test entry point** — 447 unit + integration tests (Vitest + in-memory MongoDB) |
 | `npm run test:watch` | Vitest in watch mode |
-| `npm run test:e2e` | Builds, boots a real production server against a real MongoDB and walks the whole product (63 checks) |
+| `npm run test:e2e` | Builds, boots a real production server against a real MongoDB + local mock Brevo server, and runs 70 end-to-end checks |
 | `npm run verify` | lint → typecheck → test → build |
 | `npm run build:logger` | Regenerates `packages/logger/dist/` from `packages/logger/src` |
-| `npm run create-user` | Creates/updates a user (`CREATE_USER_*` env vars or interactive prompts) |
+| `npm run create-user` | Creates/updates a passwordless user (`CREATE_USER_*` env vars or interactive prompts) |
 
 ## Features
 
-- **Projects hub** — CRUD, statuses, tags, emoji/colour, links, markdown notes, search, grid/table views, optional GitHub enrichment (stars, open issues, default branch, last push).
-- **Secrets vault** — AES-256-GCM per project **and** environment, fresh 12-byte IV per write, masked lists, 👁 reveal that auto re-masks after 30 s, every reveal/copy/export audited, `.env` file drop/picker or multiline paste with parsed-key preview and validation; exports guarded by type-to-confirm + password re-entry, resumable master-key rotation.
+- **Projects hub & quick navigation** — Sticky sidebar with project quick-jump, collapsible mobile top bar, dashboard 1-click Env/Logs/Stats shortcuts, CRUD, statuses, tags, emoji/colour, links, markdown notes, search, grid/table views, optional GitHub enrichment.
+- **One-click Database Keep-Alive** — Auto-discovers single or multiple MongoDB URIs stored in every project's Env Vault, deduplicates shared clusters, pings all of them with one click from the Dashboard (`POST /api/databases/ping`), redacts credentials from responses/errors, and persists the last-run summary so MongoDB Atlas free clusters stay awake.
+- **Secrets vault** — AES-256-GCM per project **and** environment, fresh 12-byte IV per write, masked lists, 👁 reveal that auto re-masks after 30 s, every reveal/copy/export audited, `.env` file drop/picker or multiline paste with parsed-key preview and validation; exports guarded by type-to-confirm (`EXPORT`) + Brevo step-up verification code, resumable master-key rotation.
 - **Logger** — API keys per project (`mlk_` server, `mck_` client, `mak_` analytics), hardened ingest (Zod whitelist, 128 KB cap, batch caps, replay guard, key-kind scoping, two-layer rate limits, kill switches, fingerprint dedupe), viewer with All/Server/Client tabs, trace correlation, error grouping, live tail, CSV/JSON export (formula-injection safe), and a zero-dependency isomorphic SDK you vendor into any app.
 - **Analytics** — one `<script>` tag per site: pageviews (SPA-aware), auto click maps, custom events, referrers/UTM, devices/browsers/OS, countries, live "active now", lazy daily rollups.
 - **Access control** — named permissions resolved server-side, root admin (rank 0) with permanent full access, per-user allow/deny overrides, delegated permission managers bounded by rank **and** an explicit permission ceiling, audit log for every sensitive change.
@@ -410,7 +434,7 @@ storage. Keep normal application error handling independent of Manager availabil
 | Rate limits | `429` + `Retry-After`; the SDK retries with exponential backoff, raw clients should too |
 | Kill switches | per project (*Overview* / *Analytics*) and global (*Settings*) stop ingest immediately |
 | SDK download | authenticated by the `x-manager-key` **header** only, `Cache-Control: no-store`, no CORS `*` — never put a key in a URL |
-| Retention | logs 30 d · events 90 d · secret audit 180 d · daily rollups kept indefinitely |
+| Retention | logs 48 h · events 90 d · secret audit 180 d · daily rollups kept indefinitely |
 
 Other things worth knowing: rotating `AUTH_SECRET` invalidates every session immediately;
 per-project ingest toggles let you stop a runaway app without revoking keys; and every
@@ -419,12 +443,12 @@ reveal/copy/export in the vault is written to an audit log you can read in the U
 ## Security posture
 
 - **Per-request nonce CSP** (`proxy.ts` + `lib/csp.ts`): no `'unsafe-inline'` in `script-src`, `object-src`/`frame-src 'none'`, `frame-ancestors 'none'`, self-only `connect-src`. Every route renders dynamically so no shared cache can serve another session's HTML.
-- **Session** — `jose`-signed HttpOnly + Secure + SameSite=Lax cookie, 7-day expiry, verified against a live user lookup on every request (deleted/disabled users lose access immediately). Rotating `AUTH_SECRET` kills every session at once.
+- **Session** — `jose`-signed HttpOnly + Secure + SameSite=Lax cookie, 15-day default / 30-day "Remember this device" expiry, verified against a live user lookup on every request (deleted/disabled users lose access immediately). Rotating `AUTH_SECRET` kills every session at once.
 - **Authoritative server-side authorization** on every route; the UI gate is cosmetic only. Unknown roles, malformed ranks, protected permissions and delegation attempts all fail closed.
-- **Login hardening** — `timingSafeEqual`, generic errors (no user enumeration), per-IP + per-account counters, 5 failures → 15-minute lockout, no global counter.
+- **Login hardening** — passwordless Brevo email OTP hashed with SHA-256 + `timingSafeEqual`, uniform responses (zero account enumeration), 60-second resend cooldown, 10-minute expiry, per-IP + per-account counters, 5 failures → 15-minute lockout, rollback on email failure.
 - **Ingest hardening** — hashed keys with constant-time compare, generic 401s, server-stamped fields never trusted from payloads, strict Zod, size/batch caps, replay guard, in-memory + durable Mongo rate limits (unique `(key, windowStart)` index), global and per-project kill switches, `no-store` on every authenticated response.
 - **Vault configuration** — `GET /api/ping` reports `vaultEncryption: ready|missing|invalid` without revealing the key. If imports fail, check Manager’s production `ENV_MASTER_KEY`: it must be the existing 64-character hexadecimal vault key. Restore it and redeploy. Replacing a key used by stored secrets prevents their decryption.
-- **Vault** — encrypted at rest, `no-store` reveals, 30-second re-mask, full audit trail, resumable key rotation.
+- **Vault** — encrypted at rest, `no-store` reveals, 30-second re-mask, full audit trail, Brevo step-up OTP + type-to-confirm on export, resumable key rotation.
 - **Headers** — `nosniff`, `X-Frame-Options: DENY`, HSTS, COOP/CORP, restrictive `Permissions-Policy`, `X-Powered-By` off, `noindex` (private app).
 - `npm audit` is clean; the dep set is deliberately small.
 
@@ -432,19 +456,23 @@ reveal/copy/export in the vault is written to an audit log you can read in the U
 
 ```
 app/
-  (auth)/login/         sign-in
-  (dash)/               authenticated shell: dashboard, projects, settings, users
+  (auth)/login/         passwordless Brevo OTP sign-in (6-box + magic link)
+  (dash)/               authenticated shell: dashboard, projects, analytics, settings, users
+  error.tsx             branded error boundary
+  not-found.tsx         branded force-dynamic 404 page
   t.js/                 public analytics tracker
-  api/                  auth, projects, secrets, keys, ingest, tracker, SDK, settings, users
+  api/                  auth (otp/verify-otp/step-up-otp/logout), databases/ping, projects, secrets, keys, ingest, tracker, SDK, settings, users
 lib/
   db/                   mongoose models + cached connection
   permissions.ts        registry, roles, delegation rules — single source of truth
+  brevo.ts otpInput.ts  Brevo transactional email client + browser-safe OTP helpers
+  dbPing.ts             one-click MongoDB keep-alive discovery, ping, redaction & persistence
   crypto.ts             AES-256-GCM vault helpers, hashing, constant-time compare
-  session.ts auth.ts authService.ts   session issuing, guards, login policy
+  session.ts auth.ts authService.ts   session issuing, guards, OTP login/step-up policy
   ingest.ts analytics.ts secrets.ts   feature services (authorize at the route layer)
   csp.ts ratelimit.ts rollup.ts csv.ts fingerprint.ts visitor.ts ua.ts github.ts
 packages/logger/        @manager/logger SDK source + single-file bundler
-scripts/create-user.ts  CLI user creation
+scripts/create-user.ts  CLI passwordless user creation
 tests/{unit,integration,e2e}/
 docs/                   plan, architecture, suggestions, to-do
 ```
