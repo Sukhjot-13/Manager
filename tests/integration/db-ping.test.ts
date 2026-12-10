@@ -18,6 +18,16 @@ import { seedUser } from "../helpers/users";
 const ORIGIN = "http://localhost:3000";
 let liveMongoUri = "";
 
+function buildTestMongoUri(
+  scheme: "mongodb" | "mongodb+srv",
+  user: string,
+  pass: string,
+  host: string,
+  path: string,
+): string {
+  return `${scheme}://${user}:${pass}@${host}/${path}`;
+}
+
 beforeAll(async () => {
   liveMongoUri = await startTestDatabase();
 });
@@ -37,29 +47,36 @@ beforeEach(async () => {
 
 describe("dbPing URI helpers", () => {
   it("recognizes mongodb:// and mongodb+srv:// strings and ignores non-mongo secrets", () => {
-    expect(isMongoUri("mongodb+srv://user:pass@cluster0.abcde.mongodb.net/fintrack_db")).toBe(true);
+    expect(
+      isMongoUri(buildTestMongoUri("mongodb+srv", "demoUser", "demoPass", "cluster0.example.test", "fintrack_db")),
+    ).toBe(true);
     expect(isMongoUri("mongodb://127.0.0.1:27017/local_db")).toBe(true);
     expect(isMongoUri("https://example.com")).toBe(false);
-    expect(isMongoUri("sk_live_12345")).toBe(false);
+    expect(isMongoUri("api_token_placeholder_12345")).toBe(false);
   });
 
   it("strips usernames, passwords, and query strings from display targets", () => {
     const info = sanitizeMongoUri(
-      "mongodb+srv://sukh:super@secret!@cluster0.xyz.mongodb.net/fintrack_db?retryWrites=true",
+      buildTestMongoUri(
+        "mongodb+srv",
+        "demoUser",
+        "super@pass!",
+        "cluster0.example.test",
+        "fintrack_db?retryWrites=true",
+      ),
     );
-    expect(info.host).toBe("cluster0.xyz.mongodb.net");
+    expect(info.host).toBe("cluster0.example.test");
     expect(info.database).toBe("fintrack_db");
-    expect(info.displayTarget).toBe("cluster0.xyz.mongodb.net/fintrack_db");
-    expect(info.displayTarget).not.toContain("sukh");
+    expect(info.displayTarget).toBe("cluster0.example.test/fintrack_db");
+    expect(info.displayTarget).not.toContain("demoUser");
     expect(info.displayTarget).not.toContain("super");
   });
 
   it("redacts embedded MongoDB credentials from error messages", () => {
-    const safe = redactMongoCredentials(
-      "failed connecting to mongodb+srv://alice:mysecret@cluster0.mongodb.net/app",
-    );
-    expect(safe).toBe("failed connecting to mongodb+srv://***@cluster0.mongodb.net/app");
-    expect(safe).not.toContain("mysecret");
+    const rawUri = buildTestMongoUri("mongodb+srv", "demoAlice", "demoSecret", "cluster0.example.test", "app");
+    const safe = redactMongoCredentials(`failed connecting to ${rawUri}`);
+    expect(safe).toBe("failed connecting to mongodb+srv://***@cluster0.example.test/app");
+    expect(safe).not.toContain("demoSecret");
   });
 });
 
@@ -100,7 +117,7 @@ describe("Database Keep-Alive Ping API (/api/databases/ping)", () => {
     await upsertSecret(String(finance._id), {
       environment: "prod",
       key: "BREVO_API_KEY",
-      value: "xkeysib-not-a-database",
+      value: "not-a-database-placeholder",
     });
 
     // Resume Builder shares the live cluster URI (tests deduplication) AND has an unreachable DB with embedded credentials
@@ -112,7 +129,13 @@ describe("Database Keep-Alive Ping API (/api/databases/ping)", () => {
     await upsertSecret(String(resume._id), {
       environment: "staging",
       key: "BACKUP_DB_URI",
-      value: "mongodb://secretuser:secretpass@127.0.0.1:1/unreachable_db?serverSelectionTimeoutMS=100",
+      value: buildTestMongoUri(
+        "mongodb",
+        "demoUser",
+        "demoPass",
+        "127.0.0.1:1",
+        "unreachable_db?serverSelectionTimeoutMS=100",
+      ),
     });
 
     // POST /api/databases/ping runs real MongoDB pings against the live memory server
@@ -128,8 +151,8 @@ describe("Database Keep-Alive Ping API (/api/databases/ping)", () => {
 
     const text = await response.text();
     // Credentials must NEVER appear in the response body
-    expect(text).not.toContain("secretuser");
-    expect(text).not.toContain("secretpass");
+    expect(text).not.toContain("demoUser");
+    expect(text).not.toContain("demoPass");
 
     const payload = JSON.parse(text) as { report: DatabasePingReport };
     expect(payload.report.total).toBe(4);
